@@ -1,0 +1,1389 @@
+---
+title: "Atualizar a cesta de consumo de um IPC"
+subtitle: "Pesquisa de Orçamentos Familiares 2017-2018"
+author: "Lincoln Teixeira da Silva"
+date: last-modified
+date-format: "DD/MM/YYYY"
+lang: pt
+output-file: index.html
+abstract-title: "Descrição"
+abstract: >
+  Este documento mostra como utilizar os dados da Pesquisa de Orçamentos Familiares - POF do IBGE para atualizar a cesta de bens e serviços das famílias e seus pesos para um Índice de Preços ao Consumidor (IPC). Serão mostradas duas
+  formas diferentes de calcular o consumo das famílias usando código em `R`:
+  a primeira utiliza o pacote `survey`, que permite, além das estimativas
+  pontuais, calcular os erros associados a essas estimativas, e a segunda
+  utiliza o pacote `dplyr`, que permite fazer os cálculos das estimativas pontuais sem o erro associado à estimativa, porém de forma bem mais rápida. O documento tem caráter didático e simplifica a metodologia:
+  não reproduz o cálculo oficial do IBGE.
+format:
+  html:
+    theme: cosmo
+    df-print: paged
+    toc: true
+    toc-depth: 3
+    number-sections: true
+    code-tools: true
+    embed-resources: true
+    html-math-method: katex
+execute:
+  warning: false
+  message: false
+---
+
+
+## Objetivos {.unnumbered}
+
+- Utilizar os dados da Pesquisa de Orçamentos Familiares - POF 2017-2018 do IBGE para atualizar a cesta e os pesos do IPC.
+- Mostrar duas formas diferentes para criar uma cesta.
+- Comparar a cesta simplificada com a cesta oficial do IPCA.
+
+::: {.callout-warning}
+## Material didático
+
+O objetivo deste tutorial não é replicar o cálculo do IBGE, mas mostrar, de maneira didática e simples, os principais pontos da construção de uma cesta de consumo a partir da POF: a escolha da população-objetivo, a tradução das despesas da POF para a classificação do índice, a estimação das despesas com o desenho amostral, a seleção dos subitens que entram na cesta e o cálculo dos pesos. Para facilitar a exposição, algumas etapas foram simplificadas. Os resultados ilustram o método e não devem ser comparados com os pesos oficiais do IPCA e do INPC nem usados no lugar deles.
+
+Entre as simplificações:
+
+- **População.** No tutorial, a população-objetivo são as famílias da área urbana das 16 unidades da federação do índice, com rendimento total (`renda_total`) de 1 a 40 salários mínimos.
+- **Rendimento.** O IBGE constrói o rendimento familiar monetário disponível a partir dos quadros de rendimentos, deduções e despesas da POF, com uma definição própria para os índices de preços, diferente das variáveis de rendimento divulgadas nos microdados da POF. Aqui, essa construção não é feita: o tutorial usa, como aproximação, o rendimento total da família que já existe na tabela de moradores (`renda_total`), tanto no cálculo da faixa de rendimento quanto no cálculo dos pesos das áreas.
+- **Despesa líquida.** O IBGE abate das despesas algumas receitas relacionadas, como a venda de automóveis usados, os prêmios de jogos de azar e as indenizações de seguros. Aqui, não faremos os cálculos das despesas líquidas desses subitens especiais.
+- **Redistribuições.** O IBGE redistribui despesas entre subitens por meio de um tradutor, inclusive as do grupo 10 (agregados), antes de aplicar os critérios de inclusão. Aqui, as despesas do grupo 10 são excluídas, e só é feita a redistribuição pelos critérios de inclusão na cesta: 0,01% e 0,07% de participação do subitem e 70% da despesa do item.
+- **Peso das áreas.** Como no IPCA, as áreas são ponderadas pelo rendimento da população urbana, mas com a `renda_total` no lugar do rendimento familiar monetário disponível. No INPC, o IBGE pondera as áreas pela população residente urbana.
+
+A metodologia oficial está em *Sistema Nacional de Índices de Preços ao Consumidor: estruturas de ponderação a partir da Pesquisa de Orçamentos Familiares 2017-2018* (IBGE, 2020; ver [Referências](#referencias)).
+:::
+
+## Pesquisa de Orçamentos Familiares - POF 2017-2018 
+
+A POF é uma pesquisa amostral de domicílios que tem como um de seus objetivos coletar informações sobre rendimentos e consumo das famílias. É a fonte de informação que permite a atualização da cesta de consumo de bens e serviços do IPCA e do INPC divulgados pelo IBGE.
+
+A POF 2017-2018 ficou em campo durante 12 meses, entre 11 de julho de 2017 e 9 de julho de 2018, para captar as variações do consumo ao longo do ano. Em cada domicílio selecionado, o agente de pesquisa acompanha a família durante nove dias consecutivos:
+
+- **Primeiro dia:** abertura da entrevista, identificação do domicílio e levantamento das características de todos os moradores.
+- **Do segundo ao oitavo dia (uma semana):** preenchimento dos questionários de despesas e rendimentos. As aquisições frequentes, como alimentos, bebidas e artigos de limpeza, são anotadas dia a dia na caderneta de despesas coletivas, pelos próprios moradores ou pelo agente. As demais despesas e os rendimentos são levantados por entrevista, com a memória do informante, em períodos de referência de 7 dias, 30 dias, 90 dias ou 12 meses, conforme a frequência com que cada tipo de despesa costuma ocorrer. Os rendimentos têm período de referência de 12 meses.
+- **Nono dia:** fechamento da coleta das despesas e dos rendimentos e aplicação do questionário de avaliação das condições de vida.
+
+A POF tem um plano amostral[^plano-amostral] por conglomerados em dois estágios, com estratificação geográfica e estatística das unidades primárias de amostragem e calibração por pós-estratificação:
+
+[^plano-amostral]: O plano amostral está descrito nas notas técnicas da publicação *Pesquisa de Orçamentos Familiares 2017-2018: primeiros resultados* (IBGE, 2019), na seção "Aspectos de amostragem". Ver as [Referências](#referencias).
+
+- **Primeiro estágio: unidades primárias de amostragem (UPAs).** As UPAs são setores ou agregados de setores do Censo Demográfico 2010. Nos microdados, a UPA é a variável `cod_upa`.
+- **Segundo estágio: domicílios.** Em cada UPA, os domicílios particulares permanentes foram selecionados por amostragem aleatória simples sem reposição.
+- **Estratificação.** As UPAs da POF são uma subamostra da Amostra Mestra do IBGE, base de seleção das pesquisas domiciliares, e seguem a sua estratificação, em quatro níveis: divisão administrativa (municípios das capitais, regiões metropolitanas e RIDEs), espacial (bairros, subdistritos, distritos e municípios), situação do setor (urbana ou rural) e estatística. Nos microdados, o estrato é a variável `estrato_pof`.
+- **Pesos e calibração.** Os pesos do desenho foram calculados a partir do plano de seleção, com ajuste para a não resposta (`peso`). Depois, foram calibrados por pós-estratificação para que o total de pessoas de cada pós-estrato seja igual à projeção da população em 15 de janeiro de 2018. Em cada unidade da federação, os pós-estratos são o município da capital, o resto da região metropolitana e o restante da UF. O resultado é o peso calibrado (`peso_final`).
+
+Por se tratar de dados de uma amostra complexa, deve-se **levar em consideração o desenho amostral** ao calcular as estimativas.
+
+### Pacotes
+
+O tutorial usa os pacotes abaixo. O bloco seguinte carrega cada um e instala automaticamente os que estiverem faltando (para instalar, é preciso internet).
+
+| Pacote | Para que serve no tutorial |
+|---|---|
+| `pacman` | Carrega vários pacotes de uma vez com `p_load()` e instala os que não estiverem instalados |
+| `zip` | Lista e extrai arquivos dos `.zip` da POF com `zip_list()` e `unzip()`, inclusive os de nomes com acento, como o dicionário de variáveis |
+| `readr` | Lê os microdados da POF, que estão em arquivos de texto de largura fixa, com `read_fwf()` |
+| `rio` | Importa as planilhas do Excel com `import()`: o tradutor POF–SNIPC e os totais dos pós-estratos |
+| `dplyr` | Manipula as tabelas: seleciona variáveis, filtra, cria e recodifica colunas, une tabelas (*joins*), agrupa e resume |
+| `tidyr` | Reorganiza tabelas: `pivot_wider()` cria uma coluna por subitem para o desenho amostral, e `pivot_longer()` deixa uma linha por subitem nos resultados |
+| `stringr` | Trata textos, como os códigos: `str_sub()` tira o grupo, o subgrupo e o item do código do subitem, e `str_pad()` completa os códigos com zeros à esquerda |
+| `survey` | Implementa a análise de amostras complexas: desenho amostral e calibração por pós-estratificação, com `postStratify()` |
+| `srvyr` | Traz a sintaxe do `dplyr` para o `survey`: `as_survey_design()` cria o desenho, e `summarise()` com `survey_total()` devolve a estimativa, o erro padrão e o CV |
+| `knitr` | Mostra as tabelas de resultados formatadas, com `kable()` |
+| `ggplot2` | Constrói os gráficos, camada por camada, a partir de uma tabela de resultados |
+| `plotly` | Transforma um gráfico do `ggplot2` em gráfico interativo com `ggplotly()`: passar o mouse mostra os valores, e dá para ampliar e esconder séries |
+
+: Pacotes usados no tutorial {#tbl-pacotes}
+
+```{r}
+#| label: pacotes
+# Instalar o pacote pacman, se ainda não estiver instalado
+# (sem internet no local, os pacotes precisam estar instalados antes)
+if (!requireNamespace('pacman', quietly = TRUE)) install.packages('pacman')
+
+# Carregar pacotes
+pacman::p_load(
+  rio, dplyr, readr, tidyr, stringr, survey, srvyr, ggplot2, plotly
+)
+
+# O pacote zip é usado como zip::unzip(), sem carregar, porque carregá-lo
+#   mascararia a função unzip() do R
+if (!requireNamespace('zip', quietly = TRUE)) install.packages('zip')
+```
+
+As tabelas com muitas colunas, como as primeiras linhas das despesas e da tabela de moradores depois do *join*, aparecem em tabelas paginadas, em que dá para navegar pelas colunas. As tabelas menores, com os resultados, são mostradas com a função `tabela()`, definida abaixo: ela mostra as primeiras linhas com o `kable()`, do pacote `knitr`, e formata os números no padrão brasileiro (ponto como separador de milhar e vírgula como separador decimal). Os códigos de identificação, como o da UPA, são mostrados como texto, sem separador de milhar.
+
+```{r}
+#| label: funcao-tabela
+# Mostrar as n primeiras linhas de uma tabela, com os números formatados
+tabela <- function(dados, n = 6, digitos = 2) {
+  colunas_codigo <- c(
+    'uf', 'estrato_pof', 'cod_upa', 'num_dom', 'num_uc', 'cod_informante',
+    'posest'
+  )
+  dados |>
+    head(n) |>
+    mutate(across(any_of(colunas_codigo), as.character)) |>
+    knitr::kable(
+      digits = digitos,
+      format.args = list(
+        big.mark = '.', decimal.mark = ',', digits = 15, scientific = FALSE
+      )
+    )
+}
+```
+
+### Documentação e microdados
+
+Os microdados e a documentação da Pesquisa de Orçamentos Familiares (POF) estão disponíveis gratuitamente no [site do IBGE](https://www.ibge.gov.br/estatisticas/sociais/rendimento-despesa-e-consumo/9050-pesquisa-de-orcamentos-familiares.html?=&t=microdados).
+
+Os arquivos com a documentação que contêm os dicionários de variáveis e outros arquivos de apoio estão num arquivo `.zip`. Da mesma forma, as tabelas de microdados usadas para gerar a cesta de consumo das famílias estão em outro arquivo `.zip`.
+
+::: {.callout-important}
+## Arquivos na pasta `dados`
+
+Os arquivos da POF ficam na subpasta `dados`, ao lado deste arquivo `.qmd`.
+O bloco abaixo baixa do site do IBGE só os que ainda não estiverem lá; com
+os arquivos já na pasta, nada é baixado e não é preciso internet.
+
+- `Documentacao_20230713.zip` (documentação)
+- `Dados_20230713.zip` (microdados)
+- `Tabela_de_correspondencia_despesas_POF_2017_2018_SNIPC_20200528.xlsx` (tradutor POF - SNIPC, na página do IPCA)
+:::
+
+```{r}
+#| label: arquivos-pof
+# Pasta com os arquivos da POF, relativa à pasta deste arquivo .qmd
+pasta_dados <- 'dados'
+
+# Arquivos que devem estar na pasta de dados
+zip_documentacao <- file.path(pasta_dados, 'Documentacao_20230713.zip')
+zip_microdados <- file.path(pasta_dados, 'Dados_20230713.zip')
+arquivo_tradutor <- file.path(
+  pasta_dados,
+  'Tabela_de_correspondencia_despesas_POF_2017_2018_SNIPC_20200528.xlsx'
+)
+
+# Endereços dos arquivos no FTP do IBGE
+url_pof <- paste0(
+  'https://ftp.ibge.gov.br/Orcamentos_Familiares/',
+  'Pesquisa_de_Orcamentos_Familiares_2017_2018/Microdados/'
+)
+url_ipca <- paste0(
+  'https://ftp.ibge.gov.br/Precos_Indices_de_Precos_ao_Consumidor/IPCA/',
+  'Atualizacao_das_Estruturas_POF2017-2018/Arquivos_complementares/'
+)
+arquivos_pof <- c(zip_documentacao, zip_microdados, arquivo_tradutor)
+urls_pof <- c(
+  paste0(url_pof, basename(zip_documentacao)),
+  paste0(url_pof, basename(zip_microdados)),
+  paste0(url_ipca, basename(arquivo_tradutor))
+)
+
+# Baixar só os arquivos que ainda não estão na pasta
+dir.create(pasta_dados, showWarnings = FALSE)
+options(timeout = max(1800, getOption('timeout'))) # microdados são grandes
+for (i in seq_along(arquivos_pof)) {
+  if (!file.exists(arquivos_pof[i])) {
+    download.file(urls_pof[i], destfile = arquivos_pof[i], mode = 'wb')
+  }
+}
+
+# Conferir se os arquivos estão na pasta
+stopifnot(all(file.exists(arquivos_pof)))
+```
+
+O dicionário de variáveis está dentro do arquivo da documentação. Os nomes dos arquivos dentro do `.zip` estão gravados em CP850, uma codificação antiga do Windows, e precisam ser convertidos para UTF-8 para que os acentos apareçam corretamente. A lista abaixo mostra cada arquivo com o seu índice.
+
+```{r}
+# Ver os nomes dos arquivos dentro da pasta compactada e seus índices
+nomes_arquivos <- unzip(zip_documentacao, list = TRUE)$Name |>
+  iconv(from = 'CP850', to = 'UTF-8')
+names(nomes_arquivos) <- seq_along(nomes_arquivos)
+print(nomes_arquivos)
+```
+
+O dicionário é o arquivo de índice 9. A função `unzip()` do R não aceita o nome em CP850, mas a função `unzip()` do pacote `zip` aceita. O dicionário é extraído para uma pasta temporária e depois copiado para a pasta de dados com um nome sem acentos, para evitar problemas ao abrir o arquivo.
+
+```{r}
+# Extrair o dicionário (índice 9) para uma pasta temporária
+arquivo_excel <- zip::zip_list(zip_documentacao)$filename[9]
+pasta_temp <- file.path(tempdir(), 'documentacao')
+zip::unzip(zip_documentacao, files = arquivo_excel, exdir = pasta_temp)
+
+# Copiar para a pasta de dados com um nome sem acentos (invisible() esconde o
+#   TRUE que file.copy() devolve)
+invisible(file.copy(
+  list.files(pasta_temp, full.names = TRUE),
+  file.path(pasta_dados, 'dicionario_variaveis.xls'),
+  overwrite = TRUE
+))
+```
+
+Os microdados que precisamos para atualizar a cesta do IPC, no nosso exemplo, são:
+
+- `MORADOR`: registros dos moradores e algumas de suas características.
+- `DESPESA_INDIVIDUAL`: despesas individuais de cada morador.
+- `DESPESA_COLETIVA`: despesas coletivas da unidade de consumo.
+- `CADERNETA_COLETIVA`: aquisições coletivas anotadas na caderneta de despesas durante 7 dias (alimentos, bebidas, artigos de limpeza etc.).
+
+Os microdados estão em arquivos de texto de largura fixa: cada variável ocupa sempre as mesmas posições em cada linha. Para ler esses arquivos com a função `read_fwf()`, é preciso informar a largura (`widths`) e o nome (`col_names`) de cada variável, na ordem em que aparecem no arquivo. As larguras e os nomes usados aqui são os do programa de leitura em `R` que o IBGE disponibiliza junto com os microdados (arquivo `Programas_de_Leitura_20230713.zip`), e as posições conferem com o dicionário de variáveis. Basicamente, a diferença entre o programa de leitura e o código usado neste tutorial é a troca da função `read.fwf()` presente no programa de leitura para `read_fwf()`. Os arquivos são lidos direto do `.zip`, com `unz()`, sem precisar descompactá-los.
+
+```{r}
+# Importar tabela de moradores
+morador <- read_fwf(
+  unz(zip_microdados, 'MORADOR.txt'),
+  fwf_widths(
+    widths =  c(
+      2,4,1,9,2,1,2,2,1,2,2,4,3,1,1,
+      1,1,1,2,1,2,1,1,1,1,1,1,1,1,1,
+      1,1,1,1,1,2,1,1,2,1,1,2,1,1,1,
+      2,1,2,14,14,10,1,20,20,20,20
+    ),
+    col_names =  c(
+      'UF', 'ESTRATO_POF', 'TIPO_SITUACAO_REG',
+      'COD_UPA', 'NUM_DOM', 'NUM_UC', 'COD_INFORMANTE',
+      'V0306', 'V0401', 'V04021', 'V04022', 'V04023',
+      'V0403', 'V0404', 'V0405', 'V0406', 'V0407',
+      'V0408', 'V0409', 'V0410', 'V0411', 'V0412',
+      'V0413', 'V0414', 'V0415', 'V0416',
+      'V041711', 'V041712', 'V041721', 'V041722',
+      'V041731', 'V041732', 'V041741', 'V041742',
+      'V0418', 'V0419', 'V0420', 'V0421', 'V0422',
+      'V0423', 'V0424', 'V0425', 'V0426', 'V0427',
+      'V0428', 'V0429', 'V0430', 'ANOS_ESTUDO',
+      'PESO', 'PESO_FINAL', 'RENDA_TOTAL',
+      'NIVEL_INSTRUCAO', 'RENDA_DISP_PC', 'RENDA_MONET_PC',
+      'RENDA_NAO_MONET_PC', 'DEDUCAO_PC'
+    )
+  ),
+  show_col_types = FALSE
+)
+```
+
+As tabelas de despesas são lidas da mesma forma. Entre as variáveis estão o código do produto (`V9001`), a forma de aquisição (`V9002`), o valor deflacionado da despesa (`V8000_DEFLA`) e o fator de anualização (`FATOR_ANUALIZACAO`), que serão usados para calcular a despesa anual.
+
+```{r}
+# Ler despesa individual
+despesa_individual <- read_fwf(
+  unz(zip_microdados, 'DESPESA_INDIVIDUAL.txt'),
+  fwf_widths(
+    widths = c(
+      2,4,1,9,2,1,2,2,2,7,2,10,2,
+      2,1,1,1,12,10,1,2,14,14,10,5
+    ),
+    col_names = c(
+      'UF', 'ESTRATO_POF', 'TIPO_SITUACAO_REG',
+      'COD_UPA', 'NUM_DOM', 'NUM_UC',
+      'COD_INFORMANTE', 'QUADRO', 'SEQ', 'V9001',
+      'V9002', 'V8000', 'V9010', 'V9011', 'V9012',
+      'V4104', 'V4105', 'DEFLATOR', 'V8000_DEFLA',
+      'COD_IMPUT_VALOR', 'FATOR_ANUALIZACAO',
+      'PESO', 'PESO_FINAL', 'RENDA_TOTAL','V9004'
+    )
+  ),
+  show_col_types = FALSE
+)
+```
+
+```{r}
+# Ler despesa coletiva
+despesa_coletiva <-
+  read_fwf(
+    unz(zip_microdados, 'DESPESA_COLETIVA.txt'),
+    fwf_widths(
+      widths = c(2,4,1,9,2,1,2,2,7,2,4,10,2,2,1,
+                 10,1,12,10,10,1,1,2,14,14,10,5),
+      col_names = c(
+        'UF', 'ESTRATO_POF', 'TIPO_SITUACAO_REG',
+        'COD_UPA', 'NUM_DOM', 'NUM_UC', 'QUADRO',
+        'SEQ', 'V9001', 'V9002', 'V9005', 'V8000',
+        'V9010', 'V9011', 'V9012', 'V1904',
+        'V1905', 'DEFLATOR', 'V8000_DEFLA',
+        'V1904_DEFLA', 'COD_IMPUT_VALOR',
+        'COD_IMPUT_QUANTIDADE', 'FATOR_ANUALIZACAO',
+        'PESO', 'PESO_FINAL', 'RENDA_TOTAL','V9004'
+      )
+    ),
+    show_col_types = FALSE
+  )
+```
+
+```{r}
+# Ler caderneta coletiva
+caderneta_coletiva <-
+  read_fwf(
+    unz(zip_microdados, 'CADERNETA_COLETIVA.txt'),
+    fwf_widths(
+      widths = c(
+        2,4,1,9,2,1,2,3,7,2,10,12,10,1,2,14,14,10,
+        9,4,5,9,5
+      ),
+      col_names = c(
+        'UF', 'ESTRATO_POF', 'TIPO_SITUACAO_REG',
+        'COD_UPA', 'NUM_DOM', 'NUM_UC', 'QUADRO',
+        'SEQ', 'V9001', 'V9002', 'V8000', 'DEFLATOR',
+        'V8000_DEFLA', 'COD_IMPUT_VALOR',
+        'FATOR_ANUALIZACAO', 'PESO', 'PESO_FINAL',
+        'RENDA_TOTAL',
+        'V9005', 'V9007', 'V9009', 'QTD_FINAL','V9004'
+      )
+    ),
+    show_col_types = FALSE
+  )
+```
+
+O `R` importa as variáveis dos bancos como double. Em geral, isso não costuma representar problemas para as análises. 
+
+Para facilitar a escrita do código, os nomes das variáveis passam para letras minúsculas.
+
+```{r}
+# Alterar nomes das variáveis para minúsculas
+colnames(morador) <- tolower(colnames(morador))
+colnames(despesa_coletiva) <- tolower(colnames(despesa_coletiva))
+colnames(despesa_individual) <- tolower(colnames(despesa_individual))
+colnames(caderneta_coletiva) <- tolower(colnames(caderneta_coletiva))
+```
+
+## Despesas das famílias
+
+### Tradutor POF - SNIPC
+
+No Brasil, o Sistema Nacional de Índices de Preços ao Consumidor (SNIPC) usa uma classificação diferente da classificação da POF. Por isso, o IBGE disponibiliza um tradutor entre as duas classificações.
+
+A planilha do tradutor tem quatro colunas: o código do produto na POF, com 5 primeiros dígitos (`CODPOF5`), a descrição do produto na POF, o código do subitem do SNIPC, com 8 dígitos, e a descrição do subitem. As primeiras linhas da planilha são o título e o cabeçalho, por isso são puladas na leitura (`skip = 4`).
+
+```{r}
+# Importar a planilha do tradutor POF - SNIPC
+tradutor <- import(
+    arquivo_tradutor,
+    skip = 4,
+    sheet = 'tab correspondência', # planilha
+    header = FALSE # a primeira linha não contém os nomes das colunas
+) |>
+  suppressMessages()
+
+# Renomear colunas do data frame
+names(tradutor) <- c('CODPOF5', 'DescricaoPOF', 'subitem', 'descricao_snipc')
+```
+
+Um subitem do SNIPC pode reunir vários produtos da POF a 5 dígitos. No exemplo abaixo, o subitem macarrão corresponde a mais de um código da POF.
+
+```{r}
+#| label: tbl-tradutor-macarrao
+#| tbl-cap: "Códigos da POF que correspondem ao subitem macarrão no tradutor"
+# Códigos da POF que correspondem ao subitem macarrão
+tradutor |>
+  filter(descricao_snipc == 'Macarrão') |>
+  tabela(n = Inf)
+```
+
+Para a cesta, não precisaremos da descrição de produtos da POF. As colunas são guardadas como texto, inclusive a de subitem, para não perder os zeros à esquerda, e as linhas repetidas são retiradas.
+
+```{r}
+#| label: tbl-tradutor
+#| tbl-cap: "Primeiras linhas do tradutor POF–SNIPC"
+# Manter apenas as variáveis de interesse no data frame tradutor
+tradutor <- tradutor |>
+  select(subitem, descricao_snipc, CODPOF5) |>
+  mutate(across(everything(), as.character)) |> # Transformar variáveis em texto
+  distinct()
+
+tabela(tradutor)
+```
+
+### Preparar a base de dados
+
+Da tabela de moradores, ficam só as variáveis que identificam a família e o morador, a situação do domicílio (`tipo_situacao_reg`), a condição na unidade de consumo (`v0306`), a idade (`v0403`), a renda total da família (`renda_total`) e os pesos. A idade não é usada neste tutorial, mas fica na tabela para quem quiser filtrar a população-objetivo por idade.
+
+```{r}
+# Criar vetor com as variáveis que serão selecionadas da tabela de moradores
+variaveis_morador <- c(
+  'uf', 'estrato_pof', 'cod_upa', 'num_dom', 'num_uc', 'cod_informante',
+  'tipo_situacao_reg', 'v0306', 'v0403', 'renda_total', 'peso', 'peso_final'
+)
+
+# Selecionar variáveis de acordo com o vetor de variáveis
+morador <- morador |>
+  select(all_of(variaveis_morador))
+```
+
+Nas três tabelas de despesas, os passos são os mesmos, por isso são feitos num laço:
+
+1. Selecionar as variáveis que serão usadas.
+2. Completar o código do produto (`v9001`) com zeros à esquerda até 7 dígitos.
+3. Criar o código de 5 dígitos (`CODPOF5`), igual ao que é usado no tradutor. Os dois últimos dígitos do código da POF identificam sinônimos, variações ou termos regionais do mesmo produto.
+4. Juntar o subitem do SNIPC com o tradutor.
+
+As funções `get()` e `assign()` permitem ler e gravar cada tabela a partir do seu nome, guardado no vetor `database_despesa`.
+
+```{r}
+# Criar vetor de variáveis que serão selecionadas das tabelas de despesas
+variaveis_despesa <- c(
+  'uf', 'estrato_pof', 'cod_upa', 'num_dom', 'num_uc', 'tipo_situacao_reg',
+  'fator_anualizacao', 'v9001', 'v9002', 'v9011', 'v8000_defla',
+  'peso_final'
+)
+
+database_despesa <- c(
+  'caderneta_coletiva', 'despesa_coletiva', 'despesa_individual'
+)
+for(i in database_despesa) {
+  assign(i,
+         get(i) |>
+           select(matches(variaveis_despesa)) |>
+           mutate(
+             v9001 = str_pad(v9001, 7, side = 'left', pad = 0),
+             CODPOF5 = str_sub(v9001, 1, 5)
+           ) |>
+           left_join(
+             tradutor |>
+               select(CODPOF5, subitem, descricao_snipc),
+             by = c('CODPOF5')
+           )
+  )
+}
+```
+
+### Transações monetárias
+
+O [manual de índices de preços ao consumidor](https://www.imf.org/-/media/files/data/cpi/cpi-manual-concepts-and-methods.pdf) recomenda que apenas as transações monetárias sejam consideradas ao calcular a cesta de consumo. A variável da POF que identifica a forma de transação é a **V9002**.
+
+V9002 - Forma de aquisição (as categorias de 1 a 6 são monetárias):
+
+| Código | Forma de aquisição |
+|:--:|:--|
+| 1 | Monetária à vista para a unidade de consumo |
+| 2 | Monetária à vista para outra unidade de consumo |
+| 3 | Monetária a prazo para a unidade de consumo |
+| 4 | Monetária a prazo para outra unidade de consumo |
+| 5 | Cartão de crédito à vista para a unidade de consumo |
+| 6 | Cartão de crédito à vista para outra unidade de consumo |
+| 7 | Doação |
+| 8 | Retirada do negócio |
+| 9 | Troca |
+| 10 | Produção própria |
+| 11 | Outra |
+
+: Forma de aquisição (V9002) {#tbl-forma-aquisicao}
+
+```{r}
+# Filtrar apenas as despesas monetárias
+for(i in database_despesa){
+  assign(i,
+         get(i) |>
+           filter(v9002 %in% 1:6)
+  )
+}
+```
+
+### Despesas do tradutor
+
+Só entram na cesta as despesas com produtos que estão no tradutor, ou seja, que correspondem a algum subitem do SNIPC. Os produtos da POF que não estão no tradutor ficam de fora.
+
+```{r}
+# Filtrar códigos do tradutor
+for(i in database_despesa) {
+  assign(
+    i,
+    get(i) |>
+      filter(CODPOF5 %in% tradutor$CODPOF5)
+  )
+}
+```
+
+Com as três tabelas preparadas, as despesas são empilhadas numa tabela só, com `bind_rows()`.
+
+```{r}
+# Unir todas as despesas em um único data frame
+despesas_totais <- lapply(database_despesa, get) |>
+  bind_rows()
+```
+
+### Despesas anuais
+
+Cada quadro do questionário da POF tem o seu período de referência: há despesas com período de referência de 7 dias, 30 dias, 90 dias e 12 meses. Os quadros abaixo são dois exemplos.
+
+![Quadro 23 do questionário da POF: transportes coletivos e próprios no período de referência de 7 dias.](imagens/pof-quadro-23-transportes.png){#fig-quadro-23 width=60%}
+
+![Quadro 6 do questionário da POF: serviços e taxas do domicílio no período de referência de 90 dias.](imagens/pof-quadro-06-servicos-taxas.png){#fig-quadro-06 width=80%}
+
+Para que todas as despesas fiquem no mesmo período de referência, calcula-se a despesa anual:
+
+$$
+\text{despesa anual} = \text{valor deflacionado} \times \text{fator de anualização} \times \text{número de meses}
+$$
+
+O valor deflacionado (`v8000_defla`) está em reais de 15 de janeiro de 2018. O fator de anualização (`fator_anualizacao`) leva o valor do período de referência para 12 meses.
+
+Em alguns casos, a variável número de meses (`v9011`) também deve ser usada para anualizar a despesa: são despesas mensais do período de 12 meses, em que o valor registrado é o de um mês e a `v9011` informa em quantos meses a despesa ocorreu. Nos demais casos, a `v9011` não se aplica (`NA`). Para facilitar, os `NA` da `v9011` são substituídos por 1, o elemento neutro da multiplicação. Assim, a fórmula acima vale para todas as despesas, sem precisar especificar quando usar o fator de anualização e quando usar a `v9011`.
+
+```{r}
+# Criar variável de despesa anual
+despesas_totais <- despesas_totais |>
+  mutate(
+    v9011 = replace_na(v9011, 1),
+    despesa_ano = v8000_defla * fator_anualizacao * v9011
+  )
+```
+
+### População-objetivo: famílias das áreas urbanas
+
+A população-objetivo de um IPC é o conjunto de famílias cujo consumo a cesta deve representar. Ela pode ser definida por dois critérios: a abrangência geográfica, ou seja, onde as famílias moram, e, em geral, uma faixa de rendimento.
+
+Os IPCs do IBGE medem a inflação das famílias residentes nas áreas urbanas, onde o comércio é mais estruturado e os preços podem ser acompanhados continuamente. Na POF, a situação do domicílio está na variável `tipo_situacao_reg` (1 = urbana, 2 = rural).
+
+A faixa de rendimento tem dois objetivos: medir a inflação sob a ótica do consumo das famílias e garantir a estabilidade da estrutura de consumo, excluindo os extremos da distribuição de rendimento, cujos hábitos de consumo são mais instáveis ou atípicos. No IPCA, a população-objetivo são as famílias com rendimento monetário disponível de 1 a 40 salários mínimos; no INPC, de 1 a 5 salários mínimos, com pessoa de referência assalariada.
+
+O rendimento familiar monetário disponível usado pelo IBGE é construído especialmente para os índices de preços: soma alguns dos rendimentos monetários registrados nos quadros de rendimentos da POF e desconta impostos, contribuições e algumas despesas, como as transferências voluntárias (IBGE, 2020). Ele não é igual às variáveis de rendimento divulgadas nos microdados da POF. Por simplificação, este tutorial usa como aproximação o rendimento total da família, que já está na tabela de morador (`renda_total`).
+
+Neste tutorial, a população-objetivo segue a do IPCA, com a aproximação do rendimento: famílias da área urbana das 16 unidades da federação que têm áreas no índice, com rendimento total de 1 a 40 salários mínimos (R$ 954,00 em 15 de janeiro de 2018). 
+
+O número de famílias na amostra e o número total de famílias expandido (soma do peso calibrado), por situação do domicílio, são calculados usando a tabela de morador, contando cada família uma vez, pela pessoa de referência (`v0306 == 1`):
+
+```{r}
+#| label: tbl-familias-por-situacao
+#| tbl-cap: "Famílias na amostra e estimadas, por situação do domicílio"
+morador |>
+  filter(v0306 == 1) |>
+  mutate(situacao = if_else(tipo_situacao_reg == 1, 'Urbana', 'Rural')) |>
+  group_by(situacao) |>
+  summarise(
+    familias_amostra = n(),
+    familias_estimadas = sum(peso_final)
+  ) |>
+  mutate(percentual_estimado = familias_estimadas / sum(familias_estimadas) * 100) |>
+  tabela(digitos = 1)
+```
+
+As famílias da população-objetivo são selecionadas na tabela de moradores, onde estão a situação do domicílio e o rendimento total da família (`renda_total`, repetido em todos os moradores da família). O vetor `ufs_indice` guarda os códigos das unidades da federação com áreas no índice. A @tbl-codigos-uf mostra o código de cada unidade da federação e, para as que fazem parte do índice, a área correspondente.
+
+| Código | Unidade da federação | Área do índice |
+|:--:|:--|:--|
+| 11 | Rondônia | – |
+| 12 | Acre | Rio Branco |
+| 13 | Amazonas | – |
+| 14 | Roraima | – |
+| 15 | Pará | Belém |
+| 16 | Amapá | – |
+| 17 | Tocantins | – |
+| 21 | Maranhão | São Luís |
+| 22 | Piauí | – |
+| 23 | Ceará | Fortaleza |
+| 24 | Rio Grande do Norte | – |
+| 25 | Paraíba | – |
+| 26 | Pernambuco | Recife |
+| 27 | Alagoas | – |
+| 28 | Sergipe | Aracaju |
+| 29 | Bahia | Salvador |
+| 31 | Minas Gerais | Belo Horizonte |
+| 32 | Espírito Santo | Vitória |
+| 33 | Rio de Janeiro | Rio de Janeiro |
+| 35 | São Paulo | São Paulo |
+| 41 | Paraná | Curitiba |
+| 42 | Santa Catarina | – |
+| 43 | Rio Grande do Sul | Porto Alegre |
+| 50 | Mato Grosso do Sul | Campo Grande |
+| 51 | Mato Grosso | – |
+| 52 | Goiás | Goiânia |
+| 53 | Distrito Federal | Brasília |
+
+: Códigos do IBGE das unidades da federação e áreas do índice (– indica unidade da federação sem área no índice) {#tbl-codigos-uf}
+
+Observação: Cuiabá/MT vai passar a fazer parte do índice em janeiro de 2027. Na época da atualização das cestas de 2020, ainda não fazia parte.
+
+```{r}
+#| label: tbl-populacao-objetivo
+#| tbl-cap: "Famílias da população-objetivo na amostra e estimadas"
+# Unidades da federação com áreas no índice
+ufs_indice <- c(12, 15, 21, 23, 26, 28, 29, 31, 32, 33, 35, 41, 43, 50, 52, 53)
+
+# Salário mínimo em 15 de janeiro de 2018
+salario_minimo <- 954
+
+# Famílias da população-objetivo: área urbana, unidades da federação do
+#   índice e rendimento total de 1 a 40 salários mínimos
+familias_objetivo <- morador |>
+  filter(
+    uf %in% ufs_indice,
+    tipo_situacao_reg == 1,
+    renda_total >= 1 * salario_minimo,
+    renda_total <= 40 * salario_minimo
+  ) |>
+  distinct(uf, estrato_pof, cod_upa, num_dom, num_uc, peso_final)
+
+# Número de famílias na amostra e número estimado de famílias
+familias_objetivo |>
+  summarise(familias_amostra = n(), familias_estimadas = sum(peso_final)) |>
+  tabela(digitos = 1)
+```
+
+Daqui em diante, ficam só as despesas das famílias da população-objetivo. O `semi_join()` mantém as linhas de despesa cuja família está em `familias_objetivo`, sem acrescentar colunas.
+
+```{r}
+#| label: filtro-populacao-objetivo
+# Manter apenas as despesas das famílias da população-objetivo
+despesas_totais <- despesas_totais |>
+  semi_join(
+    familias_objetivo,
+    by = join_by(uf, estrato_pof, cod_upa, num_dom, num_uc)
+  )
+```
+
+Nas tabelas de resultados, é melhor mostrar o nome da unidade da federação do que o código. O vetor `nomes_uf` guarda o código e o nome de cada uma e é usado sempre que for preciso fazer a troca, com `recode(uf, !!!nomes_uf)`. O `!!!` "espalha" o vetor, como se cada par fosse escrito dentro do `recode()`.
+
+```{r}
+# Código e nome de cada unidade da federação
+nomes_uf <- c(
+  '11' = 'Rondônia', 
+  '12' = 'Acre', 
+  '13' = 'Amazonas', 
+  '14' = 'Roraima',
+  '15' = 'Pará', 
+  '16' = 'Amapá', 
+  '17' = 'Tocantins', 
+  '21' = 'Maranhão',
+  '22' = 'Piauí', 
+  '23' = 'Ceará', 
+  '24' = 'Rio Grande do Norte',
+  '25' = 'Paraíba', 
+  '26' = 'Pernambuco', 
+  '27' = 'Alagoas', 
+  '28' = 'Sergipe',
+  '29' = 'Bahia', 
+  '31' = 'Minas Gerais', 
+  '32' = 'Espírito Santo',
+  '33' = 'Rio de Janeiro', 
+  '35' = 'São Paulo', 
+  '41' = 'Paraná',
+  '42' = 'Santa Catarina', 
+  '43' = 'Rio Grande do Sul',
+  '50' = 'Mato Grosso do Sul', 
+  '51' = 'Mato Grosso', 
+  '52' = 'Goiás',
+  '53' = 'Distrito Federal'
+)
+```
+
+Os dois primeiros dígitos do código do subitem identificam o grupo do SNIPC. Os grupos de 01 a 09 recebem o nome. O grupo 10, dos agregados, fica com o código e será excluído mais adiante.
+
+```{r}
+# Trocar o código da unidade da federação pelo nome e criar o grupo do SNIPC
+despesas_totais_recode <- despesas_totais |>
+  mutate(
+    uf = recode(uf, !!!nomes_uf),
+    grupo = str_sub(subitem, 1, 2),
+    grupo = recode(
+      grupo,
+      '01' = 'Alimentação e bebidas',
+      '02' = 'Habitação',
+      '03' = 'Artigos de residência',
+      '04' = 'Vestuário',
+      '05' = 'Transportes',
+      '06' = 'Saúde e cuidados pessoais',
+      '07' = 'Despesas pessoais',
+      '08' = 'Educação',
+      '09' = 'Comunicação'
+    )
+  ) |>
+    relocate(grupo, .before = subitem)
+```
+
+```{r}
+#| label: tbl-despesas-totais
+#| tbl-cap: "Primeiras linhas das despesas, com o nome da unidade da federação e o grupo do SNIPC"
+head(despesas_totais_recode)
+```
+
+## Estimativa das despesas totais
+
+A POF é uma pesquisa amostral, portanto o cálculo das despesas totais de cada subitem deve ser realizado **levando em consideração o seu desenho amostral**.
+
+O estimador de Horvitz-Thompson $\hat{Y}_{HT}$ é um estimador não viesado do total.
+
+$$
+\hat{Y}_{HT} = \sum\limits_{i \in s}\dfrac{y_i}{\pi_i}
+$$
+
+onde:
+
+- $s$: é a amostra
+- $y_i$: é a variável de interesse para a unidade $i$
+- $\pi_i$: é a probabilidade de inclusão da unidade $i$ na amostra.
+
+Podemos reescrever a equação anterior como:
+
+$$
+\hat{Y}_{HT} = \sum\limits_{i \in s}y_iw_i
+$$
+
+onde:
+
+- $w_i = 1/\pi_i$: é o peso amostral, o inverso da probabilidade de inclusão.
+
+Na POF, os pesos ainda são calibrados por pós-estratificação, para que somem as projeções de população. Com os pesos calibrados no lugar de $w_i$, a mesma soma dá o estimador de pós-estratificação, que é o usado nas estimativas oficiais.
+
+As estimativas de totais podem ser calculadas de duas maneiras no `R`:
+
+1. Com os pacotes `survey` e `srvyr`: o cálculo é mais lento, mas dá também os erros das estimativas, com os quais se calculam, por exemplo, intervalos de confiança e coeficientes de variação. O desenho é criado com os pesos **sem** calibração (`peso`), e a calibração é feita pelo próprio pacote, com `postStratify()`.
+
+2. Com o pacote `dplyr`: o cálculo é mais rápido, mas dá só a estimativa pontual, sem o erro. Nesse caso, usam-se os pesos **já calibrados** (`peso_final`). As estimativas pontuais devem ser as mesmas das do item 1.
+
+Estes cálculos devem ser realizados por unidade da federação. O índice nacional é obtido mediante a agregação dos cálculos de cada unidade da federação.
+
+![Áreas de abrangência dos índices de preços ao consumidor do IBGE.](imagens/mapa-areas-ipca.jpg){#fig-mapa-areas}
+
+![Estrutura da cesta: grupo, subgrupo, item e subitem em cada área; o IPC nacional agrega os IPCs das áreas.](imagens/estrutura-cesta-areas.png){#fig-estrutura-cesta}
+
+### Pacote `srvyr`: estimativas pontuais e erro padrão
+
+O desenho amostral deve ser criado na tabela morador, que contém os registros de todas as pessoas da amostra. No entanto, a tabela de morador não tem as variáveis de despesa que queremos estimar. Portanto, devemos fazer uma junção (*join*) da tabela de morador com a de despesas.
+
+O primeiro passo é somar as despesas de cada família por subitem. A chave que identifica cada família (unidade de consumo) é formada por `uf`, `estrato_pof`, `cod_upa`, `num_dom` e `num_uc`.
+
+```{r}
+#| label: despesas-por-familia
+# Despesa anual de cada família em cada subitem
+despesas_familia <- despesas_totais |>
+  group_by(
+    uf, estrato_pof, cod_upa, num_dom, num_uc, subitem, descricao_snipc
+  ) |>
+  summarise(
+    despesa_ano = sum(despesa_ano),
+    .groups = 'drop'
+  )
+
+# Ver a dimensão do data frame
+dim(despesas_familia)
+```
+
+```{r}
+#| label: tbl-despesas-por-familia
+#| tbl-cap: "Primeiras linhas da despesa anual de cada família em cada subitem"
+tabela(despesas_familia)
+```
+
+Antes do *join*, as despesas passam para o formato *wide*: uma linha por família e uma coluna por subitem, porque cada subitem deve ser uma variável para calcular a estimativa e o erro. Com todos os subitens, o formato *wide* teria dezenas de milhares de linhas e cerca de 2 mil colunas, o que ocupa muita memória, e mais ainda depois do *join* com os moradores. Por simplificação neste tutorial, ficam só alguns subitens usados como exemplo: arroz, feijão-carioca, aluguel residencial e gasolina.
+
+Dois cuidados evitam erros nessa etapa:
+
+- **Identificar o subitem pelo código, não pela descrição.** A descrição não é única no tradutor: há, por exemplo, duas "Gasolina", uma em Habitação (02201009) e outra em Transportes (05104001). Se as colunas fossem criadas só pela descrição, as duas despesas seriam somadas numa coluna só. O código é suficiente para separar os subitens; a descrição entra junto no nome da coluna (`names_from = c(subitem, descricao_snipc)`) só para facilitar a leitura.
+- **Dizer ao `pivot_wider()` quais colunas identificam a família (`id_cols`).** Sem isso, toda coluna que não está em `names_from` nem em `values_from` é usada como identificador. Se o código do subitem ficasse de fora do `names_from`, por exemplo, cada família teria uma linha por subitem comprado, os moradores seriam duplicados no *join* e a calibração do desenho amostral ficaria errada.
+
+```{r}
+# Subitens do exemplo, identificados pelo código
+subitens_exemplo <- c(
+  '01101002', # Arroz
+  '01101073', # Feijão-carioca (rajado)
+  '02101001', # Aluguel residencial
+  '05104001'  # Gasolina (veículo)
+)
+
+# Uma linha por família (id_cols) e uma coluna por subitem, com o código e a
+#   descrição no nome (ex.: 01101002_Arroz)
+chave_familia <- c('uf', 'estrato_pof', 'cod_upa', 'num_dom', 'num_uc')
+despesas_familia_wide <- despesas_familia |>
+  filter(subitem %in% subitens_exemplo) |>
+  pivot_wider(
+    id_cols = all_of(chave_familia),
+    names_from = c(subitem, descricao_snipc),
+    values_from = despesa_ano
+  )
+
+# Nomes das colunas de despesa criadas pelo pivot_wider
+colunas_exemplo <- setdiff(names(despesas_familia_wide), chave_familia)
+colunas_exemplo
+```
+
+```{r}
+#| label: tbl-despesas-familia-wide
+#| tbl-cap: "Primeiras linhas das despesas no formato wide: uma linha por família e uma coluna por subitem do exemplo"
+tabela(despesas_familia_wide)
+```
+
+A tabela de moradores continua completa, inclusive com os moradores da área rural: o desenho amostral é construído com todos os moradores, e o domínio de interesse (as famílias da população-objetivo numa unidade da federação) é selecionado depois, no próprio desenho, com `filter()`. Filtrar os moradores antes de construir o desenho daria erros padrão incorretos. Os moradores de famílias que não compraram nenhum dos subitens, assim como os de fora da população-objetivo, ficam com `NA` nas colunas de despesa.
+
+Depois do *join*, o número de registros deve ser o mesmo da tabela de moradores; o `stopifnot()` interrompe o código se não for.
+
+```{r}
+#| label: join-de-moradores-e-suas-despesas
+# Join de moradores e suas despesas, pela chave da família
+morador_despesa <- left_join(
+  morador, despesas_familia_wide,
+  by = join_by(uf, estrato_pof, cod_upa, num_dom, num_uc)
+)
+
+# Cada morador deve aparecer uma vez só
+stopifnot(nrow(morador) == nrow(morador_despesa))
+```
+
+```{r}
+#| label: tbl-morador-despesa
+#| tbl-cap: "Primeiras linhas da tabela de moradores com as despesas dos subitens do exemplo"
+head(morador_despesa)
+```
+
+Para a calibração, cada morador precisa do seu pós-estrato e do total de pessoas do pós-estrato. Essas informações estão no arquivo `Pos_estratos_totais.xlsx`, dentro do `.zip` da documentação, com uma linha por UPA.
+
+```{r}
+#| label: tbl-pos-estratos
+#| tbl-cap: "Primeiras linhas da tabela de pós-estratos"
+# Extrair o arquivo de pós-estratos da pasta compactada da documentação
+unzip(zip_documentacao, files = 'Pos_estratos_totais.xlsx', exdir = pasta_dados)
+
+# Ler arquivo de pós-estratos
+pos_estratos <- import(
+  file.path(pasta_dados, 'Pos_estratos_totais.xlsx'),
+  skip = 6,
+  header = FALSE
+) |>
+  suppressMessages()
+
+colnames(pos_estratos) <- c(
+  'estrato_pof', 'posest', 'Freq', 'uf', 'cod_upa'
+)
+
+tabela(pos_estratos)
+```
+
+O pós-estrato e o total de pessoas entram na tabela de moradores usando a chave de uf, estrato e UPA. Esse *join* também não pode duplicar moradores.
+
+```{r}
+# Unir a tabela de moradores que contém as despesas com a tabela de pós-estratos
+morador_despesa <- left_join(
+  morador_despesa,
+  pos_estratos,
+  by = join_by(uf, estrato_pof, cod_upa)
+)
+
+stopifnot(nrow(morador) == nrow(morador_despesa))
+```
+
+O desenho amostral é criado com a UPA como conglomerado (`ids = cod_upa`), o estrato (`strata = estrato_pof`) e o peso sem calibração (`weights = peso`). O argumento `nest = TRUE` indica que as UPAs estão aninhadas nos estratos: cada UPA é tratada dentro do seu estrato, mesmo que o mesmo código apareça em mais de um. Nos estratos com uma só UPA, a variância não pode ser calculada da forma usual; a opção `survey.lonely.psu = 'adjust'` centra a contribuição desses estratos na média geral.
+
+```{r}
+#| label: desenho-amostral
+options(survey.lonely.psu = 'adjust')
+desenho <- morador_despesa |>
+  as_survey_design(
+    ids = cod_upa, # clusters
+    strata = estrato_pof, # estratos
+    weights = peso,
+    nest = TRUE
+  )
+```
+
+A calibração usa uma tabela com o total de pessoas (`Freq`) de cada pós-estrato (`posest`). A função `postStratify()` ajusta os pesos para que a soma em cada pós-estrato seja igual a esse total. O `as_survey()` devolve o desenho calibrado no formato do `srvyr`.
+
+```{r}
+#| label: tbl-pop-posest
+#| tbl-cap: "Primeiras linhas do total de pessoas de cada pós-estrato"
+# Total de pessoas de cada pós-estrato
+pop_posest <- morador_despesa |>
+  select(posest, Freq) |>
+  unique()
+
+tabela(pop_posest)
+
+# Criar desenho com calibração
+desenho_calibrado <- desenho |> 
+  postStratify(
+    strata = ~posest,
+    population = pop_posest
+  ) |>
+  as_survey()
+```
+
+Para filtrar o domínio pelo nome da unidade da federação, o código é trocado pelo nome no próprio desenho.
+
+```{r}
+# Incluir o nome das unidades da federação no desenho
+desenho_calibrado <- desenho_calibrado |>
+  mutate(
+    uf = recode(uf, !!!nomes_uf)
+  )
+```
+
+Com o desenho calibrado, estimam-se o total anual da despesa com cada subitem do exemplo para a população-objetivo no Pará (área urbana e rendimento total de 1 a 40 salários mínimos), o erro padrão e o coeficiente de variação (CV). A despesa da família está repetida em todos os seus moradores; para não contá-la mais de uma vez, fica só a pessoa de referência (`v0306 == 1`).
+
+A função `across()` aplica `survey_total()` a cada coluna de despesa e cria, para cada uma, as colunas da estimativa, do erro padrão (`_se`) e do CV (`_cv`). Depois, o `pivot_longer()` reorganiza o resultado em uma linha por subitem.
+
+```{r}
+#| label: tbl-estimativas-srvyr
+#| tbl-cap: "Despesa anual estimada com o srvyr na população-objetivo do Pará: total, erro padrão e CV (%)"
+
+uf_exemplo <- 'Pará'
+
+# Definir a população-objetivo do IPCA para os cálculos
+dominio_ipca <- desenho_calibrado |>
+  filter(
+    v0306 == 1 & tipo_situacao_reg == 1 &
+      renda_total >= 1 * salario_minimo & renda_total <= 40 * salario_minimo
+  )
+
+# IPCA somente para o Pará, como exemplo.
+estimativas_srvyr <- dominio_ipca |>
+  filter(uf == uf_exemplo) |>
+  summarise(
+    across(
+      all_of(colunas_exemplo),
+      ~ survey_total(.x, vartype = c('se', 'cv'), na.rm = TRUE)
+    )
+  ) |>
+  # Acrescentar o sufixo _total à estimativa, para que todas as colunas
+  #   terminem com o tipo de resultado (_total, _se ou _cv)
+  rename_with(~ paste0(.x, '_total'), all_of(colunas_exemplo)) |>
+  # Uma linha por subitem: código, descrição, total, erro padrão e CV
+  pivot_longer(
+    everything(),
+    names_to = c('subitem', 'descricao_snipc', '.value'),
+    names_pattern = '^(\\d{8})_(.+)_(total|se|cv)$'
+  ) |>
+  mutate(cv = cv * 100) |>
+  rename(erro_padrao = se, cv_percentual = cv)
+
+tabela(estimativas_srvyr)
+```
+
+### Pacote `dplyr`: apenas estimativa pontual
+
+Com o `dplyr`, a estimativa do total é a soma da despesa anual multiplicada pelo peso calibrado (`peso_final`), por unidade da federação e subitem. A tabela de despesas já conta somente com as famílias da população-objetivo. Em seguida, calcula-se o peso de cada subitem na despesa da unidade da federação, em %. As despesas do grupo 10 (agregados) ficam de fora, por simplificação do tutorial.
+
+```{r}
+#| label: tbl-despesas-exp
+#| tbl-cap: "Primeiras linhas da despesa anual e do peso de cada subitem por unidade da federação, com o dplyr"
+despesas_exp <- despesas_totais_recode |>
+  filter(grupo != '10') |>
+  group_by(
+    uf, grupo, subitem, descricao_snipc
+  ) |>
+  summarise(
+    despesa_ano_exp = sum(despesa_ano * peso_final),
+    .groups = 'drop'
+  ) |>
+  group_by(uf) |>
+  mutate(
+    peso_despesa_ano_exp = (despesa_ano_exp/sum(despesa_ano_exp)*100) |>
+      round(6)
+  ) |>
+  ungroup()
+
+tabela(despesas_exp)
+```
+
+As estimativas pontuais do `dplyr` devem ser iguais às do pacote `srvyr`, calculadas na seção anterior para os subitens do exemplo no Pará. Como o `dplyr` usa os pesos já calibrados, os dois totais devem ser iguais, a menos de erros de arredondamento numérico, desprezíveis perto do tamanho dos totais.
+
+```{r}
+#| label: tbl-comparacao-dplyr-srvyr
+#| tbl-cap: "Estimativas pontuais do dplyr e do srvyr para os subitens do exemplo, Pará"
+# Comparar as estimativas pontuais do dplyr com as do srvyr
+despesas_exp |>
+  filter(uf == uf_exemplo, subitem %in% subitens_exemplo) |>
+  select(subitem, descricao_snipc, total_dplyr = despesa_ano_exp) |>
+  left_join(
+    estimativas_srvyr |> select(subitem, total_srvyr = total),
+    by = join_by(subitem)
+  ) |>
+  tabela(digitos = 2)
+```
+
+Como mostra a @tbl-comparacao-dplyr-srvyr, as estimativas das despesas obtidas com os pacotes `srvyr` e `dplyr` são iguais. O cálculo das estimativas dos 4 subitens no Pará com o `srvyr` leva mais tempo do que o cálculo de todos os subitens de todas as unidades da federação com o `dplyr`. Em compensação, o `srvyr` fornece os erros associados às estimativas, o que permite análises mais aprofundadas.
+
+### Redistribuição de pesos
+
+Na metodologia do IBGE, a despesa passa por duas etapas de redistribuição. Na primeira, a despesa de alguns subitens, como os do grupo 10 (agregados), é redistribuída para outros subitens por meio de um tradutor. Essa etapa não é feita neste tutorial, que exclui o grupo 10. Antes dela, o IBGE também calcula a despesa líquida de alguns subitens, como automóveis usados, jogos de azar e seguros, abatendo as receitas relacionadas; aqui, as despesas entram pelo valor bruto.
+
+Mesmo depois da primeira redistribuição, resta uma grande quantidade de subitens com peso pequeno, mas não nulo. A segunda etapa, mostrada aqui, seleciona os subitens que irão compor a cesta e redistribui a despesa dos subitens com pouco peso, em cada unidade da federação (as cestas são calculadas por estado e depois agregadas para gerar a cesta nacional), obedecendo às seguintes regras:
+
+1. Os subitens com participação inferior a 0,01% na despesa da unidade da federação não são incluídos na cesta.
+2. Os subitens com participação igual ou superior a 0,07% são incluídos na cesta.
+3. Os subitens com participação entre 0,01% e 0,07% entram na cesta, do maior para o menor, enquanto os subitens já incluídos não somarem 70% da despesa do item ao qual pertencem.
+
+A despesa dos subitens que ficam de fora é redistribuída entre os subitens incluídos do mesmo item, de forma proporcional à despesa de cada um. A ideia é que a inflação dos subitens excluídos seja bem representada pela média ponderada da inflação dos subitens do mesmo item que ficaram na cesta.
+
+Essas são as regras de corte usadas pelo IBGE na atualização das cestas com a POF 2017-2018 (IBGE, 2020). Elas são uma escolha, e não a única possível: outros limites de participação, outro percentual mínimo do item ou outro nível de agregação para receber a despesa dos subitens excluídos dariam cestas diferentes. Os limites estão no código da função e podem ser alterados para ver o efeito na cesta.
+
+Se nenhum subitem de um item entrar na cesta (todos com participação inferior a 0,01%), o item sai da cesta, e a sua despesa é redistribuída entre os outros itens do mesmo subgrupo, também de forma proporcional à despesa de cada subitem. Essa regra foi acrescentada neste tutorial para que nenhuma despesa se perca. Assim, a despesa total de cada subgrupo, grupo e unidade da federação não muda com a redistribuição.
+
+A função `redistribuir_despesa()` aplica essas regras às despesas de uma unidade da federação. O item corresponde aos 5 primeiros dígitos do código do subitem, o subgrupo aos 3 primeiros e o grupo aos 2 primeiros.
+
+```{r}
+#| label: funcao-redistribuir-despesas
+# Função: redistribuir despesas
+# Ordenar os subitens por despesa, em ordem decrescente, dentro de cada item
+# Condições (pesos em %):
+# 1. Se o peso >= 0,07, então o subitem é incluído.
+# 2. Se o peso < 0,01, então o subitem não é incluído.
+# 3. Enquanto os incluídos somarem menos de 70% do item, incluir os subitens
+#    seguintes.
+
+redistribuir_despesa <- function(dado) {
+  dado$item <- str_sub(dado$subitem, 1, 5)
+  # Guardar a despesa antes da redistribuição
+  dado$despesa_original <- dado$despesa_ano_exp
+  dado <- dado |>
+    arrange(item, desc(despesa_ano_exp))
+  itens <- dado |>
+    group_by(item) |>
+    summarise(soma = sum(despesa_ano_exp), .groups = 'drop') |>
+    filter(soma > 0) |>
+    pull(item)
+  for(w in itens){
+    aux <- dado |>
+      filter(item %in% w)
+    aux$pesonoitem <- aux$peso_despesa_ano_exp/sum(aux$peso_despesa_ano_exp) * 100
+    # Condição 1: Peso do subitem maior ou igual a 0.07 entra na cesta
+    dadoDentro <- aux |>
+      filter(peso_despesa_ano_exp >= 0.07)
+    # Condição 2: Peso do subitem menor que 0.01 fica fora da cesta
+    dadoFora <- aux |>
+      filter(peso_despesa_ano_exp < 0.01)
+    # Condição 3: Se o item ainda não completou 70% na soma da participação dos
+    #   subitens que já fazem parte da cesta, então são adicionados subitens entre
+    #   0.01 e 0.07 até que se complete os 70% de participação
+    aux2 <- aux |>
+      filter(!subitem %in% c(dadoDentro$subitem, dadoFora$subitem))
+    cont <- 1L
+    while(sum(dadoDentro$pesonoitem) < 70 & nrow(aux2) >= cont) {
+      dadoDentro <- rbind(dadoDentro, aux2[cont, ])
+      cont <- cont + 1
+    }
+    dadoFora <- aux |>
+      filter(!subitem %in% dadoDentro$subitem)
+    # Definidos os subitens que farão e não farão parte da cesta, basta distribuir de
+    #   forma proporcional ao peso dos subitens que farão parte da cesta.
+    dadoDentro$despesa_ano_exp <- dadoDentro$despesa_ano_exp *
+      (1 + sum(dadoFora$despesa_ano_exp) / sum(dadoDentro$despesa_ano_exp))
+    # Os subitens que não farão parte da cesta têm a despesa zerada, e os que
+    #   farão parte têm a despesa atualizada no data frame
+    dado <- dado |>
+      filter(!str_sub(subitem, 1, 5) %in% w)
+    if(nrow(dadoFora) > 0){
+      dadoFora$despesa_ano_exp <- 0
+      dado <- rbind(dado,
+                    dadoDentro |>
+                      select(!pesonoitem),
+                    dadoFora |>
+                      select(!pesonoitem))
+    } else {
+      dado <- rbind(dado,
+                    dadoDentro |>
+                      select(!pesonoitem))
+    }
+  }
+  # Itens sem nenhum subitem na cesta (todos com peso < 0,01%) ficam com a
+  #   despesa zerada. A despesa deles vai para os outros itens do mesmo
+  #   subgrupo, na proporção da despesa de cada subitem. Se o subgrupo
+  #   inteiro ficar zerado, a despesa dele vai para os outros subgrupos do
+  #   mesmo grupo.
+  dado <- dado |>
+    group_by(subgrupo = str_sub(subitem, 1, 3)) |>
+    mutate(
+      despesa_ano_exp = if (sum(despesa_ano_exp) > 0) {
+        despesa_ano_exp * sum(despesa_original) / sum(despesa_ano_exp)
+      } else {
+        0
+      }
+    ) |>
+    group_by(grupo_cod = str_sub(subitem, 1, 2)) |>
+    mutate(
+      despesa_ano_exp = despesa_ano_exp * sum(despesa_original) / sum(despesa_ano_exp)
+    ) |>
+    ungroup() |>
+    select(!c(subgrupo, grupo_cod))
+
+  # Ordenar por item e despesa, em ordem decrescente
+  dado <- dado |>
+    arrange(item, desc(despesa_ano_exp))
+  # Calcular o peso de cada subitem após a redistribuição, em %
+  dado <- dado |>
+    mutate(
+      peso_redistribuido = despesa_ano_exp/sum(despesa_ano_exp) * 100
+    )
+  # Retirar as colunas auxiliares do data frame
+  return(
+    dado |>
+      select(!c(item, despesa_original))
+  )
+}
+```
+
+A função é aplicada separadamente em cada unidade da federação: o `group_modify()` passa para a função as despesas de uma unidade da federação de cada vez e junta os resultados.
+
+```{r}
+#| label: tbl-despesa-redistribuida
+#| tbl-cap: "Primeiras linhas das despesas e dos pesos depois da redistribuição"
+# Aplicar a função de redistribuição de despesas em cada estado
+despesa_redistribuida <- despesas_exp |>
+  group_by(uf) |>
+  group_modify(~ redistribuir_despesa(.x)) |>
+  ungroup()
+
+tabela(despesa_redistribuida, n = 10)
+```
+
+### Peso dos grupos por estado
+
+O peso de cada grupo numa unidade da federação é a soma dos pesos redistribuídos dos seus subitens.
+
+```{r}
+# Peso dos grupos por estado
+perc_grupo_uf <- despesa_redistribuida |>
+  group_by(uf, grupo) |>
+  summarise(
+    peso_redistribuido = sum(peso_redistribuido),
+    .groups = 'drop'
+  )
+```
+
+Como exemplo, os pesos dos grupos no Rio de Janeiro e em São Paulo. Com o `pivot_wider()`, cada unidade da federação vira uma coluna, e os pesos de cada grupo ficam lado a lado:
+
+```{r}
+#| label: tbl-grupos-rj-sp
+#| tbl-cap: "Peso redistribuído dos grupos no Rio de Janeiro e em São Paulo (%)"
+perc_grupo_uf |>
+  filter(uf %in% c('Rio de Janeiro', 'São Paulo')) |>
+  pivot_wider(names_from = uf, values_from = peso_redistribuido) |>
+  tabela(n = Inf)
+```
+
+### Peso das áreas
+
+As cestas são calculadas separadamente em cada área, com os hábitos de consumo das suas famílias: o peso da farinha de mandioca em Belém, por exemplo, é bem diferente do peso em Porto Alegre, onde ela nem entra na cesta após a redistribuição dos pesos. O IPC de cada área é calculado com a sua própria cesta, e o IPC nacional é a média dos IPCs das áreas. Essa é a estrutura *bottom-up* do SNIPC.
+
+Para fazer essa média, é preciso decidir quanto cada área pesa no total. Uma média simples daria a Rio Branco a mesma importância de São Paulo, embora o consumo das famílias de São Paulo seja muitas vezes maior. Por isso, cada área recebe um peso que representa a sua participação no país. Com esse peso, a cesta nacional é obtida a partir das cestas locais: o peso de um subitem (ou de um grupo) no Brasil é a média dos seus pesos nas cestas das áreas, ponderada pelo peso de cada área:
+
+$$
+w_{j}^{BR} = \sum_{l} \frac{W_l}{100} \, w_{j}^{l}
+$$
+
+onde $w_{j}^{l}$ é o peso do subitem $j$ na cesta da área $l$ e $W_l$ é o peso da área $l$, em %.
+
+A variável usada para o peso das áreas depende do índice. No IPCA, é o rendimento familiar monetário disponível mensal da população urbana de cada área, de todas as faixas de rendimento; no INPC, é a população residente urbana (IBGE, 2020). Aqui, seguindo a ideia do IPCA, o peso das áreas é calculado com o rendimento total (`renda_total`) das famílias da área urbana, de todas as faixas de rendimento. A `renda_total` é uma aproximação: o rendimento que o IBGE utiliza para esses ponderadores é o rendimento monetário disponível (IBGE, 2020).
+
+Como o índice não cobre todas as unidades da federação, o peso das áreas também precisa representar os estados que ficam de fora. O IBGE faz isso por Grande Região (Norte, Nordeste, Sudeste, Sul e Centro-Oeste): o peso de cada região no rendimento do país é repartido entre as áreas do índice que estão nela, na proporção do rendimento de cada uma (IBGE, 2020, p. 62). Assim, Belém e Rio Branco representam toda a Região Norte, e não só o Pará e o Acre; Curitiba e Porto Alegre representam também Santa Catarina. O peso da área $l$, da região $R$, é:
+
+$$
+W_l = \underbrace{\frac{Y_R}{Y_{BR}}}_{\text{peso da região no Brasil}} \times \underbrace{\frac{Y_l}{Y_{R'}}}_{\text{participação da área entre as áreas do índice na região}} \times 100
+$$
+
+onde $Y_l$ é o rendimento da área $l$, $Y_R$ é o rendimento de todas as unidades da federação da região $R$, $Y_{R'}$ é o rendimento só das unidades da federação da região $R$ que têm áreas no índice e $Y_{BR}$ é o rendimento do Brasil. No código, o primeiro dígito do código da unidade da federação identifica a região (1 = Norte, 2 = Nordeste, 3 = Sudeste, 4 = Sul e 5 = Centro-Oeste).
+
+```{r}
+#| label: tbl-peso-das-areas
+#| tbl-cap: "Peso de cada área (%), com o peso da região repartido entre as áreas do índice"
+# Peso de cada área: rendimento total das famílias da área urbana, de qualquer
+#   faixa de rendimento (cada família conta uma vez, pela pessoa de
+#   referência), com o peso de cada região repartido entre as suas áreas
+peso_area <- morador |>
+  filter(v0306 == 1, tipo_situacao_reg == 1) |>
+  group_by(uf) |>
+  summarise(
+    rendimento_uf = sum(renda_total * peso_final), 
+    .groups = 'drop'
+  ) |> 
+  mutate(
+    peso_uf = rendimento_uf / sum(rendimento_uf) * 100,
+    regiao = str_sub(uf, 1, 1)
+  ) |> 
+  group_by(regiao) |>
+  mutate(
+    peso_regiao = sum(peso_uf)
+  ) |>
+  filter(uf %in% ufs_indice) |> 
+  mutate(peso_area = peso_regiao * (peso_uf/sum(peso_uf))) |> 
+  ungroup() |> 
+  mutate(uf = recode(uf, !!!nomes_uf)) |>
+  select(uf, peso_area) |>
+  arrange(desc(peso_area))
+
+tabela(peso_area, n = Inf)
+```
+
+### Peso dos grupos no Brasil
+
+O peso de cada grupo no Brasil é a média dos pesos do grupo nas unidades da federação (`perc_grupo_uf`), ponderada pelo peso de cada área (`peso_area`).
+
+```{r}
+#| label: tbl-peso-grupos-brasil
+#| tbl-cap: "Peso redistribuído dos grupos no Brasil (%)"
+# Peso dos grupos no Brasil: média dos pesos dos grupos nas áreas, ponderada
+#   pelo peso das áreas
+peso_redistribuido_grupo <- perc_grupo_uf |>
+  inner_join(peso_area, by = join_by(uf)) |>
+  group_by(grupo) |>
+  summarise(
+    peso_redistribuido = sum(peso_redistribuido * peso_area) / 100,
+    .groups = 'drop'
+  )
+
+tabela(peso_redistribuido_grupo, n = Inf)
+```
+
+### Visualizações com `ggplot2` e `plotly`
+
+Os gráficos são feitos com o `ggplot2` e transformados em gráficos interativos com o `ggplotly()`, do pacote `plotly`: ao passar o mouse sobre uma barra, aparece o valor.
+
+Para não repetir código, duas funções auxiliares: `theme_ggplot()` define a aparência dos gráficos, e `interativo()` transforma um gráfico do `ggplot2` em gráfico interativo, mostrando na caixa que aparece ao passar o mouse o texto da estética `text`.
+
+```{r}
+# Criar um tema para as visualizações
+theme_ggplot <- function(...) {
+  theme_light(base_size = 14) +
+  theme(
+    legend.position = 'none',
+    axis.text.x = element_text(angle = 45, hjust = 1),
+    ...
+  )
+}
+
+# Gráfico interativo; a barra de ferramentas fica escondida
+interativo <- function(grafico) {
+  ggplotly(grafico, tooltip = 'text') |>
+    config(displayModeBar = FALSE)
+}
+```
+
+O primeiro gráfico mostra o peso de cada grupo no Brasil, a partir da tabela `peso_redistribuido_grupo`, calculada acima.
+
+```{r}
+#| label: fig-peso-dos-grupos-brasil
+#| fig-cap: Percentual das despesas por grupo do SNIPC no Brasil
+grafico_grupos <- peso_redistribuido_grupo |>
+  mutate(
+    grupo = reorder(grupo, -peso_redistribuido),
+    texto = paste0(grupo, ': ', round(peso_redistribuido, 2), '%')
+  ) |>
+  ggplot(aes(x = grupo, y = peso_redistribuido, fill = grupo, text = texto)) +
+  geom_col() +
+  labs(y = 'Percentual (%)', x = NULL) +
+  theme_ggplot()
+
+interativo(grafico_grupos)
+```
+
+O segundo gráfico mostra o peso de cada área, usado para agregar as cestas das áreas na cesta nacional, a partir da tabela `peso_area`.
+
+```{r}
+#| label: fig-peso-de-cada-estado
+#| fig-cap: Peso de cada área (%), com o peso da região repartido entre as áreas do índice
+grafico_estados <- peso_area |>
+  mutate(
+    uf = reorder(uf, -peso_area),
+    texto = paste0(uf, ': ', round(peso_area, 2), '%')
+  ) |>
+  ggplot(aes(x = uf, y = peso_area, fill = uf, text = texto)) +
+  geom_col() +
+  labs(y = 'Percentual (%)', x = NULL) +
+  theme_ggplot()
+
+interativo(grafico_estados)
+```
+
+## Comparação com a cesta oficial do IPCA: São Paulo
+
+Para ver o efeito das simplificações, a cesta simplificada de São Paulo, a área de maior peso no IPCA, é comparada com a cesta oficial. Os pesos oficiais dos grupos são os pesos originais, a valores de janeiro de 2018, da coluna SP da Tabela 60 da publicação do IBGE (IBGE, 2020). Como a comparação é de uma área só, o peso das áreas não interfere no resultado.
+
+```{r}
+#| label: tbl-comparacao-sp
+#| tbl-cap: "Peso dos grupos em São Paulo: cesta simplificada e cesta oficial do IPCA (%)"
+# Pesos oficiais dos grupos do IPCA em São Paulo, jan. 2018 (IBGE, 2020,
+#   Tabela 60)
+pesos_oficiais_sp <- tibble(
+  grupo = c(
+    'Alimentação e bebidas', 'Habitação', 'Artigos de residência',
+    'Vestuário', 'Transportes', 'Saúde e cuidados pessoais',
+    'Despesas pessoais', 'Educação', 'Comunicação'
+  ),
+  peso_ibge = c(
+    17.9334, 15.9763, 3.7723, 4.0982, 20.3287, 13.1737, 11.6950, 6.8931,
+    6.1293
+  )
+)
+
+# Comparar com os pesos dos grupos da cesta simplificada de São Paulo
+perc_grupo_uf |>
+  filter(uf == 'São Paulo') |>
+  select(grupo, peso_simplificada = peso_redistribuido) |>
+  inner_join(pesos_oficiais_sp, by = join_by(grupo)) |>
+  mutate(diferenca = peso_simplificada - peso_ibge) |>
+  arrange(desc(abs(diferenca))) |>
+  tabela(n = Inf)
+```
+
+As diferenças vêm das etapas que o tutorial não faz:
+
+- **Transportes.** Os automóveis entram pelo valor bruto, no subitem do tradutor ("Automóvel de passeio nacional", por exemplo). Na cesta oficial, essa despesa é redistribuída entre "Automóvel novo" e "Automóvel usado", e do automóvel usado é abatida a receita das famílias com a venda de automóveis.
+- **Alimentação e bebidas.** As despesas do grupo 10 (agregados) foram excluídas. No IBGE, elas são redistribuídas pelo tradutor para outros subitens, grande parte para os subitens de alimentação.
+- **Despesas pessoais.** Jogos de azar e serviços bancários entram pelo valor bruto, enquanto o IBGE usa a despesa líquida.
+- **População-objetivo.** O tutorial seleciona as famílias de 1 a 40 salários mínimos pelo rendimento total (`renda_total`), e não pelo rendimento familiar monetário disponível.
+
+## Comparação com a cesta oficial do IPCA: Brasil
+
+No Brasil, a cesta depende também do peso das áreas. Por isso, a comparação é feita em duas etapas: primeiro o peso das áreas, depois o peso dos grupos.
+
+Os pesos oficiais das áreas estão na Tabela 23 da publicação do IBGE (IBGE, 2020). No tutorial, cada área é representada pela área urbana da sua unidade da federação.
+
+```{r}
+#| label: tbl-comparacao-areas
+#| tbl-cap: "Peso das áreas: tutorial e IPCA oficial (%)"
+# Pesos oficiais das áreas do IPCA, POF 2017-2018 (IBGE, 2020, Tabela 23)
+pesos_oficiais_area <- tibble(
+  uf = c(
+    'Acre', 'Pará', 'Maranhão', 'Ceará', 'Pernambuco', 'Sergipe', 'Bahia',
+    'Minas Gerais', 'Espírito Santo', 'Rio de Janeiro', 'São Paulo',
+    'Paraná', 'Rio Grande do Sul', 'Mato Grosso do Sul', 'Goiás',
+    'Distrito Federal'
+  ),
+  peso_area_ibge = c(
+    0.51, 3.94, 1.62, 3.23, 3.92, 1.03, 5.99, 9.69, 1.86, 9.43, 32.28, 8.09,
+    8.61, 1.57, 4.17, 4.06
+  )
+)
+
+# Comparar com o peso das áreas calculado no tutorial
+peso_area |>
+  inner_join(pesos_oficiais_area, by = join_by(uf)) |>
+  mutate(diferenca = peso_area - peso_area_ibge) |>
+  arrange(desc(abs(diferenca))) |>
+  tabela(n = Inf)
+```
+
+As diferenças no peso das áreas vêm do rendimento usado: o tutorial usa o rendimento total (`renda_total`), e o IBGE, o rendimento familiar monetário disponível.
+
+Os pesos oficiais dos grupos no Brasil são os pesos originais, a valores de janeiro de 2018, da coluna BR da Tabela 60 da publicação do IBGE (IBGE, 2020).
+
+```{r}
+#| label: tbl-comparacao-brasil
+#| tbl-cap: "Peso dos grupos no Brasil: cesta simplificada e cesta oficial do IPCA (%)"
+# Pesos oficiais dos grupos do IPCA no Brasil, jan. 2018 (IBGE, 2020,
+#   Tabela 60)
+pesos_oficiais_br <- tibble(
+  grupo = c(
+    'Alimentação e bebidas', 'Habitação', 'Artigos de residência',
+    'Vestuário', 'Transportes', 'Saúde e cuidados pessoais',
+    'Despesas pessoais', 'Educação', 'Comunicação'
+  ),
+  peso_ibge = c(
+    18.9605, 15.1390, 4.0121, 4.8011, 20.8769, 13.4369, 10.6302, 5.9643,
+    6.1790
+  )
+)
+
+# Comparar com os pesos dos grupos da cesta simplificada do Brasil
+peso_redistribuido_grupo |>
+  rename(peso_simplificada = peso_redistribuido) |>
+  inner_join(pesos_oficiais_br, by = join_by(grupo)) |>
+  mutate(diferenca = peso_simplificada - peso_ibge) |>
+  arrange(desc(abs(diferenca))) |>
+  tabela(n = Inf)
+```
+
+Nos grupos, as diferenças vêm, além do peso das áreas, das mesmas etapas que o tutorial não faz nas cestas locais, descritas na comparação com São Paulo: os automóveis pelo valor bruto, a exclusão do grupo 10 (agregados), as despesas brutas com jogos de azar e serviços bancários e a população-objetivo definida pela `renda_total`.
+
+
+## Referências {#referencias .unnumbered}
+
+- FMI; OIT; EUROSTAT; UNECE; OCDE; BANCO MUNDIAL. [*Consumer Price Index Manual: Concepts and Methods*](https://www.imf.org/-/media/files/data/cpi/cpi-manual-concepts-and-methods.pdf). Washington, DC: Fundo Monetário Internacional, 2020.
+- IBGE. [*Sistema Nacional de Índices de Preços ao Consumidor: estruturas de ponderação a partir da Pesquisa de Orçamentos Familiares 2017-2018*](https://www.ibge.gov.br/biblioteca/visualizacao/livros/liv101711.pdf). Rio de Janeiro: IBGE, 2020. (Relatórios metodológicos, v. 46). Metodologia oficial de atualização das cestas do IPCA, do IPCA-15 e do INPC: populações-objetivo, rendimento monetário disponível, tratamento das despesas, regras de corte e pesos das áreas.
+- IBGE. [Pesquisa de Orçamentos Familiares 2017-2018: primeiros resultados](https://biblioteca.ibge.gov.br/visualizacao/livros/liv101670.pdf). Rio de Janeiro: IBGE, 2019. As notas técnicas (seção "Aspectos de amostragem") descrevem o plano amostral, a expansão da amostra e o cálculo da precisão das estimativas.
+- IBGE. [Pesquisa de Orçamentos Familiares](https://www.ibge.gov.br/estatisticas/sociais/rendimento-despesa-e-consumo/9050-pesquisa-de-orcamentos-familiares.html): página da pesquisa, com publicações, microdados, documentação e programas de leitura.

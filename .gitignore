@@ -1,0 +1,25 @@
+# Arquivos da POF: grandes e baixados pelo tutorial a partir do site do IBGE
+dados/
+
+# Publicação do IBGE com a metodologia (grande; o README tem o link) e
+#   questionários da POF, usados para recortar as figuras dos quadros
+metodologia_atualizacao_cesta_pof_1718.pdf
+questionario_1718*.pdf
+
+# Dashboard: usado na oficina, mas fora do repositório
+dashboard.qmd
+dashboard.html
+dashboard_files/
+
+# Anotações locais
+correções.txt
+
+# Arquivos auxiliares do Quarto e do R
+.quarto/
+*_files/
+.Rhistory
+.RData
+.Rproj.user/
+
+# Versões antigas (notebooks do Colab e o app.R), guardadas só localmente
+arquivos_antigos/
