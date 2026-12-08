@@ -4,6 +4,8 @@ Tutorial simplificado sobre como usar os microdados da Pesquisa de Orçamentos
 Familiares (POF 2017-2018) do IBGE para atualizar a cesta de bens e serviços e
 os pesos de um Índice de Preços ao Consumidor (IPC), com código em `R`.
 
+**Ver o tutorial:** <https://lincolntsilva.github.io/atualizar-cesta-ipc/>
+
 > **Aviso:** material didático. O objetivo não é replicar o cálculo do IBGE,
 > mas mostrar, de maneira simples, os principais pontos da construção de uma
 > cesta de consumo: população-objetivo, tradutor POF–SNIPC, estimação com o
@@ -28,8 +30,9 @@ os pesos de um Índice de Preços ao Consumidor (IPC), com código em `R`.
 
 ## Como ver o tutorial
 
-Abra o `index.html` no navegador. Ele não precisa de `R` nem de
-internet.
+O tutorial está publicado em
+<https://lincolntsilva.github.io/atualizar-cesta-ipc/>. Também dá para baixar
+o `index.html` e abrir no navegador: ele não precisa de `R` nem de internet.
 
 ## Como rodar
 
