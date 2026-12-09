@@ -5,6 +5,8 @@ author: "Lincoln Teixeira da Silva"
 date: last-modified
 date-format: "DD/MM/YYYY"
 lang: pt
+language:
+  code-links-title: "Arquivos do tutorial"
 output-file: index.html
 abstract-title: "Descrição"
 abstract: >
@@ -24,6 +26,13 @@ format:
     code-tools: true
     embed-resources: true
     html-math-method: katex
+    code-links:
+      - text: Baixar o código (.qmd)
+        icon: download
+        href: atualizar_cesta_ipc.qmd
+      - text: Repositório no GitHub
+        icon: github
+        href: https://github.com/LincolnTSilva/atualizar-cesta-ipc
 execute:
   warning: false
   message: false
